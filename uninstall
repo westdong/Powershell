@@ -1,0 +1,65 @@
+# 1. 删除本地脚本和安装包文件
+$targetFiles = @(
+    "C:\tools\Install_sep_splunk.ps1",
+    "C:\tools\CN2-WINDOWS-SERVER.exe"
+)
+
+foreach ($file in $targetFiles) {
+    if (Test-Path -Path $file) {
+        Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -Path $file)) {
+            Write-Host "[成功] 已删除文件: $file" -ForegroundColor Green
+        } else {
+            Write-Host "[失败] 文件删除失败: $file" -ForegroundColor Red
+        }
+    } else {
+        Write-Host "[跳过] 文件不存在: $file" -ForegroundColor Yellow
+    }
+}
+
+# 2. 清理本地组策略配置文件 psscripts.ini（隐藏文件）
+$iniPath = "C:\Windows\System32\GroupPolicy\Machine\Scripts\psscripts.ini"
+if (Test-Path -Path $iniPath) {
+    $content = Get-Content -Path $iniPath -Raw -ErrorAction SilentlyContinue
+    if ($content -match "Install_sep_splunk\.ps1") {
+        # 如果配置文件里没有其他脚本（不存在 1CmdLine），直接移除整个 ini 文件
+        if ($content -notmatch "1CmdLine=") {
+            Remove-Item -Path $iniPath -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -Path $iniPath)) {
+                Write-Host "[成功] 已删除本地策略配置文件: $iniPath" -ForegroundColor Green
+            } else {
+                Write-Host "[失败] 删除配置文件失败: $iniPath" -ForegroundColor Red
+            }
+        } else {
+            Write-Host "[提示] psscripts.ini 中包含其他开机脚本，请手动通过 gpedit.msc 移除，避免误删其他项" -ForegroundColor Yellow
+        }
+    }
+}
+
+# 3. 删除注册表中的本地开机脚本项
+$regBasePaths = @(
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\Scripts\Startup",
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\State\Machine\Scripts\Startup"
+)
+
+foreach ($basePath in $regBasePaths) {
+    if (Test-Path -Path $basePath) {
+        $subKeys = Get-ChildItem -Path $basePath -Recurse -ErrorAction SilentlyContinue
+        foreach ($key in $subKeys) {
+            $props = Get-ItemProperty -Path $key.PSPath -ErrorAction SilentlyContinue
+            if ($props -and $props.Script -match "Install_sep_splunk\.ps1") {
+                $targetKey = $key.PSPath
+                Remove-Item -Path $targetKey -Recurse -Force -ErrorAction SilentlyContinue
+                if (-not (Test-Path -Path $targetKey)) {
+                    Write-Host "[成功] 已删除注册表项: $targetKey" -ForegroundColor Green
+                } else {
+                    Write-Host "[失败] 注册表项删除失败: $targetKey" -ForegroundColor Red
+                }
+            }
+        }
+    }
+}
+
+# 4. 刷新本地策略使更改立即生效
+gpupdate /target:computer /force | Out-Null
+Write-Host "[完成] 清理结束并已刷新计算机策略" -ForegroundColor Cyan
