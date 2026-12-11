@@ -1,0 +1,411 @@
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+# ================= 配置区域 =================
+$Software_source = "T:\Infra&Service\Common\IT Service\software publish\软件清单"
+$Local_Temp = "C:\Temp\SoftwareInstall"
+# ===========================================
+
+# 检查管理员权限
+$IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $IsAdmin) {
+    [System.Windows.Forms.MessageBox]::Show("建议右键以【管理员身份运行】此脚本，否则静默安装可能因权限不足失败。", "权限提示", "OK", "Information")
+}
+
+if (-not (Test-Path $Software_source)) {
+    [System.Windows.Forms.MessageBox]::Show("无法访问共享盘路径：`n$Software_source", "错误", "OK", "Error")
+    exit
+}
+
+$AllFolders = Get-ChildItem -Path $Software_source -Directory | Select-Object -ExpandProperty Name
+
+# ================= 界面布局 =================
+$Form = New-Object System.Windows.Forms.Form
+$Form.Text = "共享盘软件批量搜索与静默安装工具 (多版本/PS1增强版)"
+$Form.Size = New-Object System.Drawing.Size(920, 730)
+$Form.StartPosition = "CenterScreen"
+$Form.Font = New-Object System.Drawing.Font("Microsoft YaHei", 9)
+
+# --- 左栏：搜索与软件目录 ---
+$LabelSearch = New-Object System.Windows.Forms.Label
+$LabelSearch.Text = "1. 搜索软件目录 (支持空格多关键词模糊搜索):"
+$LabelSearch.Location = New-Object System.Drawing.Point(20, 15)
+$LabelSearch.AutoSize = $true
+$Form.Controls.Add($LabelSearch)
+
+$TextBoxSearch = New-Object System.Windows.Forms.TextBox
+$TextBoxSearch.Location = New-Object System.Drawing.Point(20, 38)
+$TextBoxSearch.Size = New-Object System.Drawing.Size(360, 25)
+$Form.Controls.Add($TextBoxSearch)
+
+$ListFolders = New-Object System.Windows.Forms.ListBox
+$ListFolders.Location = New-Object System.Drawing.Point(20, 70)
+$ListFolders.Size = New-Object System.Drawing.Size(360, 225)
+$ListFolders.Items.AddRange($AllFolders)
+$Form.Controls.Add($ListFolders)
+
+# --- 右栏：版本与安装包列表 ---
+$LabelVersions = New-Object System.Windows.Forms.Label
+$LabelVersions.Text = "2. 选择具体版本/安装包 (.ps1 优先，双击或点击下方按钮加入队列):"
+$LabelVersions.Location = New-Object System.Drawing.Point(400, 15)
+$LabelVersions.AutoSize = $true
+$Form.Controls.Add($LabelVersions)
+
+$ListInstallers = New-Object System.Windows.Forms.ListView
+$ListInstallers.Location = New-Object System.Drawing.Point(400, 38)
+$ListInstallers.Size = New-Object System.Drawing.Size(485, 215)
+$ListInstallers.View = "Details"
+$ListInstallers.FullRowSelect = $true
+$ListInstallers.GridLines = $true
+[void]$ListInstallers.Columns.Add("类型", 55)
+[void]$ListInstallers.Columns.Add("相对路径 / 安装包名称", 300)
+[void]$ListInstallers.Columns.Add("修改日期", 110)
+$Form.Controls.Add($ListInstallers)
+
+$BtnAddQueue = New-Object System.Windows.Forms.Button
+$BtnAddQueue.Text = "加入下方安装队列 ↓"
+$BtnAddQueue.Location = New-Object System.Drawing.Point(400, 260)
+$BtnAddQueue.Size = New-Object System.Drawing.Size(485, 32)
+$BtnAddQueue.BackColor = [System.Drawing.Color]::FromArgb(230, 240, 250)
+$BtnAddQueue.FlatStyle = "Flat"
+$Form.Controls.Add($BtnAddQueue)
+
+# --- 中部：待安装任务队列 ---
+$LabelQueue = New-Object System.Windows.Forms.Label
+$LabelQueue.Text = "3. 待安装任务队列 (按顺序整目录复制并无人值守安装):"
+$LabelQueue.Location = New-Object System.Drawing.Point(20, 308)
+$LabelQueue.AutoSize = $true
+$Form.Controls.Add($LabelQueue)
+
+$ListQueue = New-Object System.Windows.Forms.ListView
+$ListQueue.Location = New-Object System.Drawing.Point(20, 330)
+$ListQueue.Size = New-Object System.Drawing.Size(725, 115)
+$ListQueue.View = "Details"
+$ListQueue.FullRowSelect = $true
+$ListQueue.GridLines = $true
+[void]$ListQueue.Columns.Add("软件目录", 230)
+[void]$ListQueue.Columns.Add("类型", 55)
+[void]$ListQueue.Columns.Add("目标安装文件", 420)
+$Form.Controls.Add($ListQueue)
+
+$BtnRemoveQueue = New-Object System.Windows.Forms.Button
+$BtnRemoveQueue.Text = "移除选中"
+$BtnRemoveQueue.Location = New-Object System.Drawing.Point(760, 330)
+$BtnRemoveQueue.Size = New-Object System.Drawing.Size(125, 32)
+$Form.Controls.Add($BtnRemoveQueue)
+
+$BtnClearQueue = New-Object System.Windows.Forms.Button
+$BtnClearQueue.Text = "清空队列"
+$BtnClearQueue.Location = New-Object System.Drawing.Point(760, 370)
+$BtnClearQueue.Size = New-Object System.Drawing.Size(125, 32)
+$Form.Controls.Add($BtnClearQueue)
+
+$CheckCleanup = New-Object System.Windows.Forms.CheckBox
+$CheckCleanup.Text = "装后清理缓存"
+$CheckCleanup.Location = New-Object System.Drawing.Point(760, 412)
+$CheckCleanup.AutoSize = $true
+$CheckCleanup.Checked = $true
+$Form.Controls.Add($CheckCleanup)
+
+# --- 执行控制栏 ---
+$CheckSilent = New-Object System.Windows.Forms.CheckBox
+$CheckSilent.Text = "启用静默安装"
+$CheckSilent.Location = New-Object System.Drawing.Point(20, 462)
+$CheckSilent.AutoSize = $true
+$CheckSilent.Checked = $true
+$Form.Controls.Add($CheckSilent)
+
+$LabelArgs = New-Object System.Windows.Forms.Label
+$LabelArgs.Text = "EXE 默认静默参数:"
+$LabelArgs.Location = New-Object System.Drawing.Point(145, 465)
+$LabelArgs.AutoSize = $true
+$Form.Controls.Add($LabelArgs)
+
+$TextBoxArgs = New-Object System.Windows.Forms.TextBox
+$TextBoxArgs.Text = "/S"
+$TextBoxArgs.Location = New-Object System.Drawing.Point(265, 461)
+$TextBoxArgs.Size = New-Object System.Drawing.Size(180, 25)
+$Form.Controls.Add($TextBoxArgs)
+
+$BtnStart = New-Object System.Windows.Forms.Button
+$BtnStart.Text = "开始批量安装 (0)"
+$BtnStart.Location = New-Object System.Drawing.Point(705, 456)
+$BtnStart.Size = New-Object System.Drawing.Size(180, 36)
+$BtnStart.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
+$BtnStart.ForeColor = [System.Drawing.Color]::White
+$BtnStart.FlatStyle = "Flat"
+$Form.Controls.Add($BtnStart)
+
+# --- 进度条区域 ---
+$LabelCopy = New-Object System.Windows.Forms.Label
+$LabelCopy.Text = "整目录复制进度: 0%"
+$LabelCopy.Location = New-Object System.Drawing.Point(20, 502)
+$LabelCopy.Size = New-Object System.Drawing.Size(865, 20)
+$Form.Controls.Add($LabelCopy)
+
+$ProgressCopy = New-Object System.Windows.Forms.ProgressBar
+$ProgressCopy.Location = New-Object System.Drawing.Point(20, 524)
+$ProgressCopy.Size = New-Object System.Drawing.Size(865, 18)
+$Form.Controls.Add($ProgressCopy)
+
+$LabelInstall = New-Object System.Windows.Forms.Label
+$LabelInstall.Text = "安装总进度: 0 / 0"
+$LabelInstall.Location = New-Object System.Drawing.Point(20, 550)
+$LabelInstall.Size = New-Object System.Drawing.Size(865, 20)
+$Form.Controls.Add($LabelInstall)
+
+$ProgressInstall = New-Object System.Windows.Forms.ProgressBar
+$ProgressInstall.Location = New-Object System.Drawing.Point(20, 572)
+$ProgressInstall.Size = New-Object System.Drawing.Size(865, 18)
+$Form.Controls.Add($ProgressInstall)
+
+# --- 实时日志 ---
+$TextBoxLog = New-Object System.Windows.Forms.TextBox
+$TextBoxLog.Location = New-Object System.Drawing.Point(20, 600)
+$TextBoxLog.Size = New-Object System.Drawing.Size(865, 80)
+$TextBoxLog.Multiline = $true
+$TextBoxLog.ScrollBars = "Vertical"
+$TextBoxLog.ReadOnly = $true
+$TextBoxLog.BackColor = [System.Drawing.Color]::WhiteSmoke
+$Form.Controls.Add($TextBoxLog)
+
+# ================= 辅助函数 =================
+function Write-Log ($Msg) {
+    $Time = Get-Date -Format "HH:mm:ss"
+    $TextBoxLog.AppendText("[$Time] $Msg`r`n")
+    [System.Windows.Forms.Application]::DoEvents()
+}
+
+function Update-StartButton {
+    $BtnStart.Text = "开始批量安装 ($($ListQueue.Items.Count))"
+}
+
+# 整目录流式复制（带实时进度条）
+function Copy-DirectoryWithProgress ($SourceDir, $DestDir) {
+    if (-not (Test-Path $DestDir)) {
+        New-Item -Path $DestDir -ItemType Directory -Force | Out-Null
+    }
+
+    $AllFiles = Get-ChildItem -Path $SourceDir -Recurse -File
+    $TotalBytes = ($AllFiles | Measure-Object -Property Length -Sum).Sum
+    if (-not $TotalBytes) { $TotalBytes = 0 }
+    $CopiedBytes = 0
+    $Buffer = New-Object byte[] 1MB
+
+    foreach ($File in $AllFiles) {
+        $RelPath = $File.FullName.Substring($SourceDir.Length).TrimStart('\')
+        $TargetFile = Join-Path $DestDir $RelPath
+        $TargetParent = Split-Path $TargetFile -Parent
+
+        if (-not (Test-Path $TargetParent)) {
+            New-Item -Path $TargetParent -ItemType Directory -Force | Out-Null
+        }
+
+        $SrcStream = [System.IO.File]::OpenRead($File.FullName)
+        $DstStream = [System.IO.File]::Create($TargetFile)
+        try {
+            while (($BytesRead = $SrcStream.Read($Buffer, 0, $Buffer.Length)) -gt 0) {
+                $DstStream.Write($Buffer, 0, $BytesRead)
+                $CopiedBytes += $BytesRead
+                if ($TotalBytes -gt 0) {
+                    $Percent = [int](($CopiedBytes / $TotalBytes) * 100)
+                    $ProgressCopy.Value = [Math]::Min($Percent, 100)
+                    $LabelCopy.Text = "整目录复制进度: $Percent% ($([math]::Round($CopiedBytes/1MB,1)) MB / $([math]::Round($TotalBytes/1MB,1)) MB) - $($File.Name)"
+                    [System.Windows.Forms.Application]::DoEvents()
+                }
+            }
+        }
+        finally {
+            $SrcStream.Close()
+            $DstStream.Close()
+        }
+    }
+    $ProgressCopy.Value = 100
+}
+
+# 加入队列逻辑
+function Add-SelectedToQueue {
+    if ($ListInstallers.SelectedItems.Count -eq 0) {
+        [System.Windows.Forms.MessageBox]::Show("请先在右侧选择一个具体版本或安装包！", "提示", "OK", "Warning")
+        return
+    }
+    foreach ($SelItem in $ListInstallers.SelectedItems) {
+        $Task = $SelItem.Tag
+        # 防止重复添加同一个安装文件
+        $Exists = $false
+        foreach ($q in $ListQueue.Items) {
+            if ($q.Tag.FileInfo.FullName -eq $Task.FileInfo.FullName) { $Exists = $true; break }
+        }
+        if (-not $Exists) {
+            $QItem = New-Object System.Windows.Forms.ListViewItem($Task.FolderName)
+            [void]$QItem.SubItems.Add($Task.FileInfo.Extension.ToUpper())
+            [void]$QItem.SubItems.Add($Task.RelativePath)
+            $QItem.Tag = $Task
+            [void]$ListQueue.Items.Add($QItem)
+        }
+    }
+    Update-StartButton
+}
+
+# ================= 事件绑定 =================
+# 1. 多关键词空格模糊搜索
+$TextBoxSearch.Add_TextChanged({
+    $Keyword = $TextBoxSearch.Text.Trim()
+    $ListFolders.Items.Clear()
+    if ([string]::IsNullOrEmpty($Keyword)) {
+        $ListFolders.Items.AddRange($AllFolders)
+    } else {
+        $Words = $Keyword -split '\s+'
+        $Filtered = $AllFolders | Where-Object {
+            $Name = $_
+            $Match = $true
+            foreach ($w in $Words) {
+                if ($Name -notlike "*$w*") { $Match = $false; break }
+            }
+            $Match
+        }
+        if ($Filtered) { $ListFolders.Items.AddRange(@($Filtered)) }
+    }
+})
+
+# 2. 点击左侧目录 -> 右侧扫描所有版本 (.ps1 优先 + 修改日期倒序)
+$ListFolders.Add_SelectedIndexChanged({
+    $SelectedFolder = $ListFolders.SelectedItem
+    if (-not $SelectedFolder) { return }
+
+    $ListInstallers.Items.Clear()
+    $TargetDir = Join-Path $Software_source $SelectedFolder
+    $LabelVersions.Text = "2. 正在扫描 [$SelectedFolder] ..."
+    [System.Windows.Forms.Application]::DoEvents()
+
+    $Files = Get-ChildItem -Path $TargetDir -Include "*.ps1","*.msi","*.exe" -Recurse -File |
+        Sort-Object @{Expression={
+            switch ($_.Extension.ToLower()) {
+                ".ps1" { 1 }
+                ".msi" { 2 }
+                ".exe" { 3 }
+                default { 4 }
+            }
+        }}, @{Expression={$_.LastWriteTime}; Descending=$true}
+
+    foreach ($f in $Files) {
+        $RelPath = $f.FullName.Substring($TargetDir.Length).TrimStart('\')
+        $Item = New-Object System.Windows.Forms.ListViewItem($f.Extension.ToUpper())
+        [void]$Item.SubItems.Add($RelPath)
+        [void]$Item.SubItems.Add($f.LastWriteTime.ToString("yyyy-MM-dd HH:mm"))
+        $Item.Tag = [PSCustomObject]@{
+            FolderName   = $SelectedFolder
+            RelativePath = $RelPath
+            FileInfo     = $f
+        }
+        [void]$ListInstallers.Items.Add($Item)
+    }
+    $LabelVersions.Text = "2. [$SelectedFolder] 共找到 $($Files.Count) 个安装入口 (.ps1 优先，双击加入队列):"
+})
+
+# 3. 队列操作按钮
+$BtnAddQueue.Add_Click({ Add-SelectedToQueue })
+$ListInstallers.Add_DoubleClick({ Add-SelectedToQueue })
+
+$BtnRemoveQueue.Add_Click({
+    foreach ($Sel in @($ListQueue.SelectedItems)) {
+        $ListQueue.Items.Remove($Sel)
+    }
+    Update-StartButton
+})
+
+$BtnClearQueue.Add_Click({
+    $ListQueue.Items.Clear()
+    Update-StartButton
+})
+
+# 4. 开始批量安装
+$BtnStart.Add_Click({
+    if ($ListQueue.Items.Count -eq 0) {
+        [System.Windows.Forms.MessageBox]::Show("安装队列为空，请先添加软件！", "提示", "OK", "Warning")
+        return
+    }
+
+    # 锁定界面控件
+    $ControlsToLock = @($TextBoxSearch, $ListFolders, $ListInstallers, $BtnAddQueue, $BtnRemoveQueue, $BtnClearQueue, $BtnStart)
+    $ControlsToLock | ForEach-Object { $_.Enabled = $false }
+
+    $TotalTasks = $ListQueue.Items.Count
+    $Completed = 0
+    $ProgressInstall.Maximum = $TotalTasks
+    $ProgressInstall.Value = 0
+    $LabelInstall.Text = "安装总进度: 0 / $TotalTasks"
+
+    Write-Log "========== 开始批量安装，共 $TotalTasks 个任务 =========="
+
+    foreach ($QItem in $ListQueue.Items) {
+        $Task = $QItem.Tag
+        $FileInfo = $Task.FileInfo
+        $SourceParentDir = $FileInfo.DirectoryName
+        $SafeDirName = ($Task.FolderName + "_" + (Get-Date -Format "HHmmss")) -replace '[\\/:*?"<>|]', '_'
+        $LocalDestDir = Join-Path $Local_Temp $SafeDirName
+        $LocalInstallerPath = Join-Path $LocalDestDir $FileInfo.Name
+
+        try {
+            # 步骤 1: 整目录复制（保证 .ps1 / .msi / .exe 依赖文件完整）
+            Write-Log "正在复制目录: $SourceParentDir"
+            $ProgressCopy.Value = 0
+            Copy-DirectoryWithProgress -SourceDir $SourceParentDir -DestDir $LocalDestDir
+
+            # 步骤 2: 根据类型启动安装
+            $LabelInstall.Text = "正在安装 ($($Completed + 1)/$TotalTasks): $($FileInfo.Name) ..."
+            Write-Log "开始安装: $($FileInfo.Name)"
+
+            $Ext = $FileInfo.Extension.ToLower()
+            switch ($Ext) {
+                ".ps1" {
+                    $WinStyle = if ($CheckSilent.Checked) { "Minimized" } else { "Normal" }
+                    $PsArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$LocalInstallerPath`""
+                    $Proc = Start-Process -FilePath "powershell.exe" -ArgumentList $PsArgs -WorkingDirectory $LocalDestDir -WindowStyle $WinStyle -PassThru
+                }
+                ".msi" {
+                    $MsiArgs = if ($CheckSilent.Checked) { "/i `"$LocalInstallerPath`" /qn /norestart" } else { "/i `"$LocalInstallerPath`"" }
+                    $Proc = Start-Process -FilePath "msiexec.exe" -ArgumentList $MsiArgs -WorkingDirectory $LocalDestDir -PassThru
+                }
+                ".exe" {
+                    if ($CheckSilent.Checked -and -not [string]::IsNullOrWhiteSpace($TextBoxArgs.Text)) {
+                        $Proc = Start-Process -FilePath $LocalInstallerPath -ArgumentList $TextBoxArgs.Text.Trim() -WorkingDirectory $LocalDestDir -PassThru
+                    } else {
+                        $Proc = Start-Process -FilePath $LocalInstallerPath -WorkingDirectory $LocalDestDir -PassThru
+                    }
+                }
+            }
+
+            # 等待安装完成，保持界面响应
+            while (-not $Proc.HasExited) {
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 150
+            }
+            Write-Log "安装完成 (退出码: $($Proc.ExitCode)): $($FileInfo.Name)"
+
+            # 步骤 3: 自动清理本地缓存
+            if ($CheckCleanup.Checked) {
+                try {
+                    Remove-Item -Path $LocalDestDir -Recurse -Force -ErrorAction Stop
+                    Write-Log "已清理本地缓存: $SafeDirName"
+                } catch {
+                    Write-Log "[提示] 缓存目录暂被占用，未清理: $LocalDestDir"
+                }
+            }
+        }
+        catch {
+            Write-Log "[错误] $($FileInfo.Name) 执行失败: $($_.Exception.Message)"
+        }
+
+        $Completed++
+        $ProgressInstall.Value = $Completed
+        $LabelInstall.Text = "安装总进度: $Completed / $TotalTasks"
+    }
+
+    Write-Log "========== 所有批量任务已结束 =========="
+    [System.Windows.Forms.MessageBox]::Show("所有队列任务已执行完毕！请查看底部日志确认结果。", "完成", "OK", "Information")
+
+    $ControlsToLock | ForEach-Object { $_.Enabled = $true }
+})
+
+[void]$Form.ShowDialog()
